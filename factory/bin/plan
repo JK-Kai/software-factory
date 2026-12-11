@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Turn a person's request into GitHub issues, only after they approve the plan.
+
+  plan new <request text>     start a plan; prints its id and folder (the planner writes plan.md + plan.json there)
+  plan reply <id> <text>      add the person's answer or change request to request.md
+  plan show <id>              check plan.json and print the plan
+  plan create <id>            after approval: create the parent issue and one labelled issue per item
+
+plan.json:
+  {"title": str, "summary": str,
+   "items": [{"key": "a", "title": str, "kind": "feature"|"bug", "body": str,
+              "acceptance": [str, ...], "depends_on": ["earlier key", ...]}]}
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from factorylib import PLANS, Refused, config, forge, lock, marker, now  # noqa: E402
+
+
+def plan_dir(pid):
+    d = PLANS / pid
+    if not d.is_dir():
+        hits = [p for p in PLANS.glob(pid.zfill(3) + "-*")] if PLANS.exists() else []
+        if len(hits) != 1:
+            raise Refused("no plan %r" % pid)
+        d = hits[0]
+    return d
+
+
+def load(d):
+    try:
+        plan = json.loads((d / "plan.json").read_text())
+    except FileNotFoundError:
+        raise Refused("%s/plan.json does not exist yet" % d.name)
+    except ValueError as e:
+        raise Refused("plan.json is not valid JSON: %s" % e)
+    errs = []
+    for k in ("title", "summary", "items"):
+        if not plan.get(k):
+            errs.append("missing %s" % k)
+    items = plan.get("items") or []
+    limit = config()["planner"]["max_items"]
+    if len(items) > limit:
+        errs.append("%d items, over planner.max_items %d" % (len(items), limit))
+    seen = set()
+    for i, it in enumerate(items):
+        key = it.get("key")
+        where = "item %d (%s)" % (i + 1, key)
+        if not key or key in seen:
+            errs.append("%s: missing or duplicate key" % where)
+        for f in ("title", "body"):
+            if not it.get(f):
+                errs.append("%s: missing %s" % (where, f))
+        if not it.get("acceptance"):
+            errs.append("%s: no acceptance criteria" % where)
+        if it.get("kind", "feature") not in ("feature", "bug"):
+            errs.append("%s: kind must be feature or bug" % where)
+        for dep in it.get("depends_on", []):
+            if dep not in seen:
+                errs.append("%s: depends on %r, which is not an earlier item" % (where, dep))
+        seen.add(key)
+    if errs:
+        raise Refused("plan.json is not valid:\n  " + "\n  ".join(errs))
+    return plan
+
+
+def cmd_new(text):
+    if not text.strip():
+        raise Refused("the request is empty")
+    PLANS.mkdir(parents=True, exist_ok=True)
+    seq = 1 + max([int(p.name.split("-")[0]) for p in PLANS.iterdir() if p.name[:3].isdigit()] or [0])
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40].rstrip("-") or "plan"
+    d = PLANS / ("%03d-%s" % (seq, slug))
+    d.mkdir()
+    (d / "request.md").write_text("# Request (%s)\n\n%s\n" % (now(), text.strip()))
+    print("%s %s" % (d.name, d))
+
+
+def cmd_reply(d, text):
+    with open(d / "request.md", "a") as f:
+        f.write("\n## Reply (%s)\n\n%s\n" % (now(), text.strip()))
+    print("%s: reply added to request.md" % d.name)
+
+
+def cmd_show(d):
+    plan = load(d)
+    print("Plan %s: %s\n\n%s\n" % (d.name, plan["title"], plan["summary"]))
+    for i, it in enumerate(plan["items"], 1):
+        deps = ", ".join(it.get("depends_on", [])) or "none"
+        print("%d. [%s] %s (%s; depends on: %s)" % (i, it["key"], it["title"], it.get("kind", "feature"), deps))
+        for a in it["acceptance"]:
+            print("     - " + a)
+    if (d / "created.json").exists():
+        print("\nAlready created: " + (d / "created.json").read_text())
+
+
+def cmd_create(d):
+    plan = load(d)
+    cfg = config()
+    f = forge()
+    created = json.loads((d / "created.json").read_text()) if (d / "created.json").exists() else {}
+    origin = "plan:%s" % d.name
+    parent = created.get("_parent") or f.find_issue_by_origin(origin)
+    if not parent:
+        parent = f.create_issue(plan["title"], "%s\n\n%s" % (plan["summary"], marker("origin", origin)),
+                                [cfg["labels"]["plan"]])
+    created["_parent"] = parent
+    for it in plan["items"]:
+        o = "%s:%s" % (origin, it["key"])
+        num = created.get(it["key"]) or f.find_issue_by_origin(o)
+        if not num:
+            deps = [str(created[k]) for k in it.get("depends_on", [])]
+            body = "%s\n\n## Acceptance criteria\n\n%s\n\nPart of #%s.%s\n\n%s\n%s\n%s" % (
+                it["body"].strip(), "\n".join("- [ ] " + a for a in it["acceptance"]), parent,
+                (" Waits for " + ", ".join("#" + x for x in deps) + ".") if deps else "",
+                marker("origin", o), marker("parent", parent),
+                marker("depends", ",".join(deps)) if deps else "")
+            labels = [cfg["labels"]["queue"]] + (["bug"] if it.get("kind") == "bug" else [])
+            num = f.create_issue(it["title"], body.rstrip() + "\n", labels)
+        created[it["key"]] = num
+        (d / "created.json").write_text(json.dumps(created, indent=2))
+        print("#%s %s" % (num, it["title"]))
+    kids = [str(created[it["key"]]) for it in plan["items"]]
+    f.edit_issue(parent, "%s\n\n## Work items\n\n%s\n\n%s\n%s\n" % (
+        plan["summary"], "\n".join("- #" + k for k in kids), marker("origin", origin), marker("children", ",".join(kids))))
+    print("parent #%s with %d items" % (parent, len(kids)))
+
+
+def main(argv):
+    if not argv:
+        print(__doc__)
+        return 1
+    cmd, rest = argv[0], argv[1:]
+    try:
+        with lock("plans.lock"):
+            if cmd == "new":
+                cmd_new(" ".join(rest))
+            elif cmd == "reply":
+                cmd_reply(plan_dir(rest[0]), " ".join(rest[1:]))
+            elif cmd == "show":
+                cmd_show(plan_dir(rest[0]))
+            elif cmd == "create":
+                cmd_create(plan_dir(rest[0]))
+            else:
+                print(__doc__)
+                return 1
+    except Refused as e:
+        print("REFUSED: %s" % e, file=sys.stderr)
+        return 2
+    except IndexError:
+        print(__doc__)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

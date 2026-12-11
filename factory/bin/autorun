@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""The unattended factory run, for launchd or cron. Runs intake-scan, then starts one headless
+`/factory run` (autorun.command) only when something is ready, so an empty queue costs no tokens.
+Runs never overlap.
+
+  autorun            one pass
+  autorun status     exit 0 and print the pid when a run is in progress, exit 1 otherwise
+  autorun plist [m]  print a launchd agent that runs a pass every m minutes (default 10)
+"""
+from __future__ import annotations
+
+import datetime as dt
+import fcntl
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from factorylib import BIN, JOBS, REPO, config  # noqa: E402
+
+LOCK = JOBS / "autorun" / "run.lock"
+
+
+def status():
+    if not LOCK.exists():
+        return None
+    with open(LOCK) as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_UN)
+            return None
+        except OSError:
+            return f.read().strip() or "?"
+
+
+def one_pass():
+    cfg = config()
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOCK, "a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("a run is already in progress")
+            return 0
+        f.truncate(0)
+        f.write(str(os.getpid()))
+        f.flush()
+        py = sys.executable
+        subprocess.run([py, str(BIN / "intake-scan")], cwd=str(REPO))
+        subprocess.run([py, str(BIN / "job"), "sync"], cwd=str(REPO))
+        q = subprocess.run([py, str(BIN / "job"), "queue", "--count"], cwd=str(REPO), capture_output=True, text=True)
+        if q.returncode != 0:
+            print(q.stderr.strip())
+            return q.returncode
+        if int(q.stdout.strip() or 0) == 0:
+            print("nothing to do")
+            return 0
+        log = LOCK.parent / (dt.datetime.now().strftime("%Y%m%d-%H%M%S") + ".log")
+        with open(log, "w") as out:
+            try:
+                p = subprocess.run(cfg["autorun"]["command"], cwd=str(REPO), stdout=out, stderr=subprocess.STDOUT,
+                                   timeout=cfg["autorun"]["timeout_minutes"] * 60,
+                                   env=dict(os.environ, FACTORY_AUTORUN="1"))
+                code = p.returncode
+            except subprocess.TimeoutExpired:
+                out.write("\nTIMEOUT\n")
+                code = 124
+        print("run finished with %d; log: %s" % (code, log))
+        return code
+
+
+def plist(minutes):
+    label = "dev.factory." + REPO.name
+    return """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{label}</string>
+  <key>ProgramArguments</key><array><string>{py}</string><string>{bin}/autorun</string></array>
+  <key>WorkingDirectory</key><string>{repo}</string>
+  <key>StartInterval</key><integer>{secs}</integer>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>{path}</string></dict>
+  <key>StandardOutPath</key><string>{repo}/factory/jobs/autorun/launchd.log</string>
+  <key>StandardErrorPath</key><string>{repo}/factory/jobs/autorun/launchd.log</string>
+</dict></plist>
+""".format(label=label, py=sys.executable, bin=BIN, repo=REPO, secs=minutes * 60, path=os.environ.get("PATH", ""))
+
+
+def main(argv):
+    if argv and argv[0] == "status":
+        pid = status()
+        print("running (pid %s)" % pid if pid else "idle")
+        return 0 if pid else 1
+    if argv and argv[0] == "plist":
+        print(plist(int(argv[1]) if len(argv) > 1 else 10), end="")
+        return 0
+    return one_pass()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

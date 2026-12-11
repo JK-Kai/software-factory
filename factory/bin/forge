@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""GitHub commands for agents and people. Agents never call gh directly.
+
+  forge pr-open <job> --title <title> --body-file <file>   open (or update) the job's draft PR
+  forge setup                                               create the factory's labels on the repo
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from factorylib import MARK, Refused, config, forge, git, resolve  # noqa: E402
+
+
+def opt(args, name):
+    if name not in args:
+        raise Refused("missing %s" % name)
+    return args[args.index(name) + 1]
+
+
+def pr_open(args):
+    job = resolve(args[0])
+    title = opt(args, "--title")
+    body = Path(opt(args, "--body-file")).read_text()
+    head = git(job["worktree"], "rev-parse", "HEAD")
+    git(job["worktree"], "fetch", "-q", "origin", job["branch"], check=False)
+    remote = git(job["worktree"], "rev-parse", "--verify", "-q", "origin/" + job["branch"], check=False)
+    if remote != head:
+        raise Refused("push the branch first: git push -u origin %s" % job["branch"])
+    body = "%s\n\n---\nPart of #%s. Built by the factory (job `%s`).\n%s" % (body.strip(), job["issue"], job["id"], MARK)
+    pr = forge().pr_open(job["branch"], job["base"], title, body, draft=True)
+    print("PR #%s %s" % (pr["number"], pr["url"]))
+
+
+def setup(_args):
+    labels = list(config()["labels"].values())
+    forge().ensure_labels(labels)
+    print("labels ready: " + ", ".join(labels))
+
+
+def main(argv):
+    cmds = {"pr-open": pr_open, "setup": setup}
+    if not argv or argv[0] not in cmds:
+        print(__doc__)
+        return 1
+    try:
+        cmds[argv[0]](argv[1:])
+    except Refused as e:
+        print("REFUSED: %s" % e, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

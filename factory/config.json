@@ -1,0 +1,84 @@
+{
+  "base_branch": "main",
+  "concurrency": 1,
+  "max_rounds": 2,
+  "approval": "human",
+  "merge_method": "squash",
+  "require_ci": true,
+  "ci_timeout_minutes": 30,
+  "ci_grace_minutes": 3,
+  "checks_timeout_minutes": 20,
+
+  "labels": {
+    "queue": "factory",
+    "running": "factory-running",
+    "needs_info": "factory-needs-info",
+    "needs_human": "factory-needs-human",
+    "plan": "factory-plan"
+  },
+  "branch_prefix": {
+    "default": "feature",
+    "bug": "fix"
+  },
+
+  "refine": {
+    "min_score": 2
+  },
+  "confidence": {
+    "checks": ["risk", "security", "correctness", "reversibility"],
+    "min_score": 3
+  },
+  "auto_merge": {
+    "max_changed_lines": 400,
+    "escalate_paths": [
+      "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+      "requirements*.txt", "pyproject.toml", "poetry.lock", "uv.lock",
+      "Podfile", "Podfile.lock", "Package.swift", "Package.resolved", "*.xcodeproj/*", "*.entitlements",
+      "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock",
+      ".github/*", "Dockerfile", "docker-compose*.yml", "*.tf",
+      "migrations/*", "*/migrations/*",
+      ".env*", "*.pem", "*.key", "*.p12"
+    ]
+  },
+  "protected_paths": [
+    "factory/config.json",
+    "factory/checks.sh",
+    "factory/project.md",
+    "factory/FACTORY_VERSION",
+    "factory/bin/*",
+    "factory/dashboard.html",
+    ".claude/agents/*",
+    ".claude/skills/*"
+  ],
+
+  "routing": {
+    "low":    {"code": "sonnet"},
+    "medium": {"code": "sonnet"},
+    "high":   {"code": "opus"}
+  },
+  "surface_reviewers": {
+    "security": {"security": "sonnet"},
+    "ui":       {"ui": "sonnet"}
+  },
+  "effort": {
+    "planner": "medium",
+    "refiner": "medium",
+    "builder": "medium",
+    "reviewer-code": "low",
+    "reviewer-security": "low",
+    "reviewer-ui": "low",
+    "merge-confidence": "low",
+    "approver": "low"
+  },
+
+  "planner": {
+    "max_items": 6
+  },
+  "autorun": {
+    "command": ["claude", "-p", "/factory run"],
+    "timeout_minutes": 240
+  },
+  "intake": {
+    "ci_failures": true
+  }
+}

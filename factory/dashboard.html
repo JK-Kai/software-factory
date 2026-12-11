@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory board</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e3e1dc;
+    --accent: #2f6fde; --ok: #1f8a4c; --warn: #b7791f; --bad: #c2410c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --card: #20201f; --ink: #ecebe7; --muted: #9b9a95; --line: #33322f;
+            --accent: #7aa7ff; --ok: #4ade80; --warn: #fbbf24; --bad: #fb923c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 16px; }
+  h1 { font-size: 18px; margin: 0; }
+  #status { color: var(--muted); font-size: 12px; }
+  .board { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; padding: 0 16px 16px; }
+  .col { background: color-mix(in srgb, var(--card) 50%, var(--bg)); border: 1px solid var(--line);
+         border-radius: 10px; padding: 10px; min-height: 80px; }
+  .col h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+            margin: 0 0 8px; display: flex; justify-content: space-between; }
+  .job { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 8px; }
+  .job .t { font-weight: 600; overflow-wrap: anywhere; }
+  .job .m { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .job a { color: var(--accent); text-decoration: none; }
+  .pill { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 99px; border: 1px solid var(--line); margin: 4px 4px 0 0; }
+  .needs-human .job, .needs-info .job { border-left: 3px solid var(--warn); }
+  .merged .job { border-left: 3px solid var(--ok); }
+  .rejected .job { opacity: .6; }
+  .empty { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header><h1>Factory board</h1><span id="status">loading…</span></header>
+<main class="board" id="board"></main>
+<script>
+const STAGES = ["refine", "build", "gate", "review", "confidence", "approve", "needs-info", "needs-human", "merged", "rejected"];
+const board = document.getElementById("board");
+const status = document.getElementById("status");
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function card(j) {
+  const c = el("div", "job");
+  c.appendChild(el("div", "t", j.title));
+  const m = el("div", "m", `${j.id.split("-")[0]} · #${j.issue} · round ${j.round}`);
+  if (j.pr_url) {
+    const a = el("a", null, " PR");
+    a.href = j.pr_url; a.target = "_blank"; a.rel = "noopener";
+    m.appendChild(a);
+  }
+  c.appendChild(m);
+  for (const [k, v] of Object.entries(j.scores || {})) c.appendChild(el("span", "pill", `${k} ${v}/3`));
+  for (const [k, v] of Object.entries(j.confidence || {})) c.appendChild(el("span", "pill", `${k} ${v}/5`));
+  return c;
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("jobs/index.json", { cache: "no-store" });
+    const jobs = r.ok ? await r.json() : [];
+    board.replaceChildren();
+    for (const s of STAGES) {
+      const list = jobs.filter(j => j.stage === s).sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+      const col = el("section", "col " + s);
+      const h = el("h2"); h.append(el("span", null, s), el("span", null, String(list.length)));
+      col.appendChild(h);
+      if (!list.length) col.appendChild(el("div", "empty", "—"));
+      list.forEach(j => col.appendChild(card(j)));
+      board.appendChild(col);
+    }
+    status.textContent = `${jobs.length} jobs · updated ${new Date().toLocaleTimeString()}`;
+  } catch (e) {
+    status.textContent = "can't read jobs/index.json — serve the factory folder: cd factory && python3 -m http.server --bind 127.0.0.1";
+  }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

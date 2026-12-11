@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Pick a job's reviewers and their models from refine.md's risk and surfaces, using
+`routing` and `surface_reviewers` in factory/config.json. Stores them in job.json.
+
+  route <job>
+"""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from factorylib import Refused, config, fields, job_dir, lock, resolve, save  # noqa: E402
+
+
+def route(job, cfg):
+    f = fields(job_dir(job["id"]) / "refine.md")
+    risk = f.get("risk", "").strip().lower()
+    if risk not in cfg["routing"]:
+        raise Refused("refine.md risk is %r; expected one of %s" % (risk, ", ".join(cfg["routing"])))
+    surfaces = [s for s in re.split(r"[,\s]+", f.get("surfaces", "").lower()) if s and s != "none"]
+    reviewers = dict(cfg["routing"][risk])
+    for s in surfaces:
+        reviewers.update(cfg["surface_reviewers"].get(s, {}))
+    return risk, surfaces, reviewers
+
+
+def main(argv):
+    if not argv:
+        print(__doc__)
+        return 1
+    try:
+        with lock():
+            job = resolve(argv[0])
+            if job["stage"] != "refine":
+                raise Refused("route runs in refine; the job is in %s" % job["stage"])
+            risk, surfaces, reviewers = route(job, config())
+            job["risk"], job["surfaces"], job["agents"] = risk, surfaces, {"reviewers": reviewers}
+            save(job)
+    except Refused as e:
+        print("REFUSED: %s" % e, file=sys.stderr)
+        return 2
+    print("%s: risk %s, surfaces %s → reviewers %s" % (job["id"], risk, ", ".join(surfaces) or "none",
+          ", ".join("%s (%s)" % kv for kv in reviewers.items())))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

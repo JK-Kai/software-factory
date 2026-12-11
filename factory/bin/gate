@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""Run the gate for a job in the gate stage: factory/checks.sh in its worktree, plus the
+protected-path rule. Prints GATE: PASS or GATE: FAIL and writes round-<N>/checks.md.
+
+  gate <job>
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from factorylib import Refused, resolve, round_dir, run_gate  # noqa: E402
+
+
+def main(argv):
+    if not argv:
+        print(__doc__)
+        return 1
+    try:
+        job = resolve(argv[0])
+        if job["stage"] != "gate":
+            raise Refused("the job is in %s, not gate" % job["stage"])
+        ok = run_gate(job, round_dir(job))
+    except Refused as e:
+        print("REFUSED: %s" % e, file=sys.stderr)
+        return 2
+    print("GATE: %s (round-%d/checks.md)" % ("PASS" if ok else "FAIL", job["round"]))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
