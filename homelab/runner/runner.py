@@ -30,6 +30,7 @@ REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 mutex = threading.RLock()
 wake_builds, wake_plans = threading.Event(), threading.Event()
 doing = {"build": None, "plan": None}   # what each loop is working on, for the page
+queued = {}                             # repo -> open factory issues, refreshed every minute
 notices = []                            # recent results of actions, newest first
 
 
@@ -267,6 +268,22 @@ def build_loop():
         wake_builds.clear()
 
 
+def queue_loop():
+    """Issues waiting for a job. Its own loop, because a build can keep the others busy for hours."""
+    while True:
+        for repo in list(settings()["projects"]):
+            d = checkout(repo)
+            if not ready(d):
+                continue
+            try:
+                label = read_json(d / "factory/config.json", {})["labels"]["queue"]
+                queued[repo] = json.loads(sh(["gh", "issue", "list", "--label", label, "--state", "open", "--limit", "100",
+                                              "--json", "number,title"], d, timeout=60) or "[]")
+            except Exception as e:  # noqa: BLE001
+                print("queue %s: %s" % (repo, e), flush=True)
+        time.sleep(60)
+
+
 # -- actions from the page ------------------------------------------------------------
 def plan_folder(d, name):
     p = d / "factory/plans" / str(name)
@@ -360,7 +377,9 @@ def snapshot():
                           "notes": read(p / "plan.md") if state == "questions" else "",
                           "plan": read_json(p / "plan.json", None) if state == "ready" else None,
                           "error": read(p / "error.txt", 800) if state == "error" else ""})
-        projects.append(dict(info, repo=repo, ready=ready(d), jobs=jobs, plans=plans))
+        taken = {j["issue"] for j in read_json(d / "factory/jobs/index.json", []) if j["stage"] != "rejected"}
+        waiting = sorted((i for i in queued.get(repo, []) if i["number"] not in taken), key=lambda i: i["number"])
+        projects.append(dict(info, repo=repo, queued=waiting, ready=ready(d), jobs=jobs, plans=plans))
     level, resets = usage_level()
     with mutex:
         recent = list(notices)
@@ -372,7 +391,7 @@ def main():
     PROJECTS.mkdir(parents=True, exist_ok=True)
     INBOX.mkdir(parents=True, exist_ok=True)
     sh(["gh", "auth", "setup-git", "--hostname", "github.com", "--force"])
-    for loop in (plan_loop, build_loop):
+    for loop in (plan_loop, build_loop, queue_loop):
         threading.Thread(target=loop, daemon=True).start()
     while True:
         try:

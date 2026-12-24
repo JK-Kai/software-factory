@@ -23,6 +23,11 @@ button:disabled{opacity:.5}
 :focus-visible{outline:2px solid var(--go);outline-offset:2px}
 .row{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.5rem}
 a{color:var(--go)}pre{white-space:pre-wrap;font:inherit;margin:.4rem 0}
+#counts{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;margin:.8rem 0;padding:0;list-style:none}
+#counts a{display:block;padding:.5rem .3rem;text-align:center;color:inherit;text-decoration:none;font-size:.85rem;background:var(--card);border:1px solid var(--line);border-radius:10px}
+#counts li{margin:0}#counts b{display:block;font-size:1.6rem;line-height:1.2;font-variant-numeric:tabular-nums}#counts .on{border-color:var(--warn)}
+.line{display:flex;gap:.3rem 1rem;justify-content:space-between;flex-wrap:wrap;padding:.6rem 0;border-top:1px solid var(--line)}.line:first-child{border:0}.list{padding:.2rem .9rem}
+summary{cursor:pointer}#ask>summary{font-weight:600;min-height:28px}
 ol,ul{padding-left:1.3rem;margin:.4rem 0}li{margin:.5rem 0}
 </style>
 </head>
@@ -30,11 +35,12 @@ ol,ul{padding-left:1.3rem;margin:.4rem 0}li{margin:.5rem 0}
 <main>
 <header><h1>Software factory</h1><button id="pause" hidden></button></header>
 <p id="status" class="dim" role="status">Connecting…</p>
-<section class="card" id="ask" hidden>
+<ul id="counts" hidden></ul>
+<details class="card" id="ask" hidden><summary>New request</summary>
 <label for="project">Project</label><select id="project"></select>
 <label for="text">What do you want built?</label><textarea id="text"></textarea>
 <div class="row"><button class="go" id="send">Plan it</button></div>
-</section>
+</details>
 <div id="notice" aria-live="polite"></div>
 <div id="view"></div>
 <section><h2>Projects</h2><div id="projects"></div>
@@ -52,6 +58,9 @@ function h(tag, props, ...kids) {
 }
 const link = (url, text) => /^https:\/\/github\.com\//.test(url || "") ? h("a", {href: url, target: "_blank", rel: "noopener"}, text) : null;
 const when = t => new Date(t * 1000).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"});
+
+const ago = iso => { const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000)); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : new Date(iso).toLocaleDateString([], {month: "short", day: "numeric"}); };
+const STAGE = {refine: "Writing the spec", build: "Coding", gate: "Running checks", review: "In review", confidence: "Scoring the change", approve: "Final approval", "needs-info": "Has a question", "needs-human": "Waiting for you"};
 
 async function send(action, button) {
   if (button) button.disabled = true;
@@ -101,21 +110,33 @@ function jobCard(j, repo) {
   const held = j.stage === "refine" && j.hold_until > Date.now() / 1000;
   const issue = link("https://github.com/" + repo + "/issues/" + j.issue, "Issue #" + j.issue), pr = link(j.pr_url, "Pull request");
   const card = h("div", {className: "card"}, h("h3", {}, j.title),
-    h("p", {className: "dim"}, [repo, held ? "waiting until " + when(j.hold_until) + " for your usage limit" : j.stage, j.risk && j.risk + " risk", a.builder && "coded by " + a.builder].filter(Boolean).join(" · ")),
+    h("p", {className: "dim"}, [repo, held ? "waiting until " + when(j.hold_until) + " for your usage limit" : STAGE[j.stage] || j.stage, "updated " + ago(j.updated_at), j.risk && j.risk + " risk", a.builder && "coded by " + a.builder].filter(Boolean).join(" · ")),
     h("p", {}, issue, pr && " · ", pr));
   if (j.stage === "needs-info") card.append(h("p", {}, j.question || "See the issue."), box(key, "Your answer"), h("div", {className: "row"}, act("Answer", {...base, type: "answer"}, {go: true, key, need: true}), stop));
   if (j.stage === "needs-human") card.append(h("p", {}, j.needs_human_reason || "Ready for you to review."), box(key, "Feedback for another round"),
     h("div", {className: "row"}, act("Send feedback", {...base, type: "feedback"}, {go: true, key, need: true}), stop));
   return card;
 }
+function line(title, detail, ...links) {
+  return h("div", {className: "line"}, h("span", {}, title), h("span", {className: "dim"}, detail, links.filter(Boolean).flatMap(l => [" · ", l])));
+}
 function render(s) {
   const plans = s.projects.flatMap(p => p.plans.map(x => [x, p.repo])), jobs = s.projects.flatMap(p => p.jobs.map(x => [x, p.repo]));
   const done = ["merged", "rejected"], you = ["needs-info", "needs-human"];
-  const group = (title, cards, empty) => cards.length || empty ? [h("h2", {}, title), ...(cards.length ? cards : [h("p", {className: "dim"}, empty)])] : [];
+  const group = (id, title, cards, empty) => [h("h2", {id}, title), ...(cards.length ? cards : [h("p", {className: "dim"}, empty)])];
+  const list = rows => rows.length ? [h("div", {className: "card list"}, rows)] : [];
+  const mine = [...plans.filter(([p]) => p.state !== "planning").map(x => planCard(...x)), ...jobs.filter(([j]) => you.includes(j.stage)).map(x => jobCard(...x))];
+  const running = [...plans.filter(([p]) => p.state === "planning").map(x => planCard(...x)), ...jobs.filter(([j]) => !you.includes(j.stage) && !done.includes(j.stage)).map(x => jobCard(...x))];
+  const queue = s.projects.flatMap(p => (p.queued || []).map(i => line(i.title, p.repo, link("https://github.com/" + p.repo + "/issues/" + i.number, "#" + i.number))));
+  const finished = jobs.filter(([j]) => done.includes(j.stage)).sort((a, b) => Date.parse(b[0].updated_at) - Date.parse(a[0].updated_at));
+  const count = (id, n, label, on) => h("li", {}, h("a", {href: "#" + id, className: on ? "on" : ""}, h("b", {}, String(n)), label));
+  $("counts").hidden = false;
+  $("counts").replaceChildren(count("running", running.length, "Running"), count("queued", queue.length, "Queued"), count("you", mine.length, "Needs you", mine.length), count("finished", finished.length, "Finished"));
   $("view").replaceChildren(
-    ...group("Needs you", [...plans.filter(([p]) => p.state !== "planning").map(x => planCard(...x)), ...jobs.filter(([j]) => you.includes(j.stage)).map(x => jobCard(...x))], "Nothing right now."),
-    ...group("In progress", [...plans.filter(([p]) => p.state === "planning").map(x => planCard(...x)), ...jobs.filter(([j]) => !you.includes(j.stage) && !done.includes(j.stage)).map(x => jobCard(...x))]),
-    ...group("Finished", jobs.filter(([j]) => done.includes(j.stage)).slice(-15).reverse().map(x => jobCard(...x))));
+    ...group("you", "Needs you", mine, "Nothing right now."),
+    ...group("running", "Running", running, "Nothing is running."),
+    ...group("queued", "Queued", list(queue), "The queue is empty."),
+    ...group("finished", "Finished", list(finished.slice(0, 30).map(([j, repo]) => line(j.title, (j.stage === "merged" ? "Merged " : "Stopped ") + ago(j.updated_at) + " · " + repo, link(j.pr_url, "PR")))), "Finished jobs will appear here."));
   $("projects").replaceChildren(...s.projects.map(p => {
     const busy = ["queued", "running"].includes(p.setup);
     const text = busy ? "Setting up…" : p.setup === "error" ? p.error : p.ready ? (p.last ? "Last check " + when(p.last_at) + ": " + p.last : "Ready") : "Merge the setup pull request to start.";
@@ -139,7 +160,7 @@ async function load() {
     $("status").textContent = stale ? "The runner stopped reporting at " + when(s.at) + "." :
       [s.paused ? "Paused" : null, s.doing.build ? "Working on " + s.doing.build : null, s.doing.plan, use].filter(Boolean).join(" · ") || "Idle, watching the queue";
     $("status").className = stale ? "bad" : u.level === "ok" ? "dim" : "warn";
-    const key = JSON.stringify([s.projects, s.notices, s.paused]);
+    const key = JSON.stringify([s.projects, s.notices, s.paused, Math.floor(Date.now() / 60000)]);
     const typing = $("view").contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
     if (key !== last && !typing) { last = key; render(s); }
   } catch { $("status").textContent = "Can't reach the factory. Retrying…"; $("status").className = "bad"; }
