@@ -28,6 +28,7 @@ from factorylib import note_usage, usage_level  # noqa: E402
 
 REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 mutex = threading.RLock()
+git_mutex = threading.Lock()   # two fetches at once in one checkout corrupt each other's FETCH_HEAD
 wake_builds, wake_plans = threading.Event(), threading.Event()
 doing = {"build": None, "plan": None}   # what each loop is working on, for the page
 queued = {}                             # repo -> open factory issues, refreshed every minute
@@ -104,9 +105,30 @@ def checkout(repo):
     return PROJECTS / repo.replace("/", "__")
 
 
-def ready(d):
+def installed(d):
     p = d / "factory" / "project.md"
     return (d / "factory" / "config.json").exists() and p.exists() and "factory:template" not in read(p)
+
+
+def ready(d):
+    """Installed, and new enough to run here: older versions can't take the runner's settings."""
+    return installed(d) and "FACTORY_CLAUDE_ARGS" in read(d / "factory/bin/autorun")
+
+
+def update_checkout(d):
+    with git_mutex:
+        sh(["git", "fetch", "-q", "origin"], d)
+        sh(["git", "merge", "-q", "--ff-only", "@{upstream}"], d)
+
+
+def check_can_push(repo, d):
+    p = subprocess.run(["git", "push", "--dry-run", "origin", "HEAD:refs/heads/factory-permission-check"],
+                       cwd=str(d), capture_output=True, text=True, timeout=120)
+    if p.returncode and "403" in p.stderr:
+        raise Failed("The GitHub token can't write to %s. Edit the token on GitHub: include this repository, and set "
+                     "Contents, Issues, Pull requests and Commit statuses to read and write. Then try again." % repo)
+    if p.returncode:
+        raise Failed("git push: %s" % p.stderr.strip()[-600:])
 
 
 def tool(d, name, *args):
@@ -146,15 +168,23 @@ def add_project(repo):
     d = checkout(repo)
     PROJECTS.mkdir(parents=True, exist_ok=True)
     if not d.exists():
-        sh(["git", "clone", "-q", "https://github.com/%s.git" % repo, d])
+        part = d.with_name(d.name + ".part")   # renamed when complete, so no loop sees half a clone
+        shutil.rmtree(part, ignore_errors=True)
+        sh(["git", "clone", "-q", "https://github.com/%s.git" % repo, part])
+        part.rename(d)
     if subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=str(d), capture_output=True).returncode:
         (d / "README.md").write_text("# %s\n" % repo.split("/")[1])   # an empty repo needs a first commit
         sh(["git", "add", "README.md"], d)
         sh(["git", "commit", "-q", "-m", "Initial commit"], d)
         sh(["git", "push", "-q", "-u", "origin", "HEAD"], d)
         sh(["git", "remote", "set-head", "origin", "-a"], d)
-    sh(["git", "pull", "-q", "--ff-only"], d)
-    fresh = not ready(d)
+    update_checkout(d)
+    check_can_push(repo, d)
+    for pr in json.loads(sh(["gh", "pr", "list", "--state", "open", "--json", "headRefName,url"], d) or "[]"):
+        if pr["headRefName"].startswith("factory-setup-"):
+            update_project(repo, setup="done", pr=pr["url"])
+            return notice("%s already has a setup pull request open; merge or close it first" % repo)
+    fresh = not installed(d)
     work = DATA / "setup" / d.name
     shutil.rmtree(work, ignore_errors=True)
     work.parent.mkdir(exist_ok=True)
@@ -167,15 +197,20 @@ def add_project(repo):
         summary = claude(read(SRC / "homelab/runner/setup-prompt.md"), work, DATA / "setup" / (d.name + ".log"), 60)
         if "factory:template" in read(work / "factory/project.md"):
             raise Failed("setup did not fill in factory/project.md")
+    cfg = read_json(work / "factory/config.json", {})
+    if cfg.get("autorun", {}).get("command") == ["claude", "-p", "/factory run"]:   # the old default
+        cfg["autorun"]["command"] = read_json(SRC / "factory/config.json", {})["autorun"]["command"]
+        (work / "factory/config.json").write_text(json.dumps(cfg, indent=2) + "\n")
+        summary = "Refreshes the factory's own files, and has scheduled runs use Opus 5.6 and report plan usage."
     if not sh(["git", "status", "--porcelain"], work):
         update_project(repo, setup="done")
         return notice("%s already has the current factory" % repo)
     sh(["git", "add", "-A"], work)
     sh(["git", "commit", "-q", "-m", "Set up the software factory" if fresh else "Update the software factory"], work)
+    tool(work, "forge", "setup")   # labels
     sh(["git", "push", "-q", "-u", "origin", branch], work)
     url = sh(["gh", "pr", "create", "--title", "Set up the software factory" if fresh else "Update the software factory",
               "--body-file", "-"], work, input=summary + "\n\nMerge this to let the factory work on this repository.\n")
-    tool(work, "forge", "setup")
     shutil.rmtree(work, ignore_errors=True)
     update_project(repo, setup="done", pr=url.splitlines()[-1])
     notice("%s: setup pull request opened" % repo)
@@ -252,7 +287,7 @@ def build_loop():
                     continue
                 doing["build"] = repo
                 try:
-                    sh(["git", "pull", "-q", "--ff-only"], d)
+                    update_checkout(d)
                     if ready(d):
                         p = subprocess.run([str(d / "factory/bin/autorun")], cwd=str(d), capture_output=True, text=True)
                         last = ((p.stdout + p.stderr).strip().splitlines() or [""])[-1]
