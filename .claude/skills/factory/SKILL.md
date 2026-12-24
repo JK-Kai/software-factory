@@ -49,8 +49,9 @@ per transition, for example `003-add-map #12: gate PASS → review (code, ui)`.
 ## Spawning agents
 
 Use the Agent tool with `subagent_type` set to the agent name and `effort` set to
-`effort[<agent name>]` from `factory/config.json`. For reviewers, also pass `model` from
-`job.json` → `agents.reviewers[<name>]`; the other agents' models come from their frontmatter.
+`effort[<agent name>]` from `factory/config.json`. Also pass `model` for the
+builder (`job.json` → `agents.builder`) and for reviewers (`agents.reviewers[<name>]`). Scripts
+chose those; don't change them. The other agents' models come from their frontmatter.
 Never spawn an agent the job's routing doesn't list, and never raise effort.
 
 Start every prompt with the job header, exactly as `factory/bin/job header <id>` prints it.
@@ -66,15 +67,17 @@ notified when each one finishes. Don't poll.
    - `active`: jobs mid-pipeline (a previous session stopped). Continue each from its stage.
    - `resume`: needs-info jobs with a reply. `factory/bin/job advance <id> refine`, then refine.
    - `new`: queued issues. While `slots` > 0, `factory/bin/job create <issue>`, then refine.
-   - `held` and `needs_human`: leave them; mention them in your final summary.
+   - `held`, `waiting` (for the usage limit to reset) and `needs_human`: leave them; mention them in your final summary.
 4. When a job reaches merged, rejected, needs-info or needs-human, run step 3 again.
 5. When nothing is ready or running, finish with a summary: each job, its stage, its PR, and
    what a person needs to do for any needs-human or needs-info job.
 
 ## Advancing a job
 
-**refine.** Spawn `refiner`. When it returns, read `head -1 refine.md`:
-- `DECISION: ACCEPT` → `factory/bin/route <id>`, then `factory/bin/job advance <id> build`.
+**refine.** If `refine.md` already says `DECISION: ACCEPT` (the job waited for the usage limit),
+go straight to `factory/bin/route`. Otherwise spawn `refiner`. When it returns, read `head -1 refine.md`:
+- `DECISION: ACCEPT` → `factory/bin/route <id>`. If it prints `HOLD`, leave the job and go on with
+  the queue. Otherwise `factory/bin/job advance <id> build`.
   If that refuses because a score is too low, `factory/bin/job advance <id> needs-human`.
 - `DECISION: NEEDS-INFO` → `factory/bin/job advance <id> needs-info`.
 - `DECISION: REJECT` → `factory/bin/job advance <id> rejected`.

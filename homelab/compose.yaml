@@ -1,0 +1,57 @@
+# The factory on an always-on Linux server. See README.md in this folder.
+name: factory
+services:
+  runner:            # Claude Code, git and gh. No Docker access, no route except the gate.
+    build: {context: .., dockerfile: homelab/runner/Dockerfile}
+    init: true
+    restart: unless-stopped
+    networks: [jail]
+    depends_on: {gate: {condition: service_healthy}}
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:?run homelab/setup.sh}
+      GH_TOKEN: ${GH_TOKEN:?run homelab/setup.sh}
+      HTTPS_PROXY: &gate http://gate:3128
+      HTTP_PROXY: *gate
+      https_proxy: *gate
+      http_proxy: *gate
+      NO_PROXY: localhost,127.0.0.1
+      no_proxy: localhost,127.0.0.1
+    volumes: ["data:/data", "home:/home/node", "shared:/shared"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 8g
+    cpus: 4
+    pids_limit: 2048
+    stop_grace_period: 20s
+  gate:              # Forward proxy: public internet on ports 80 and 443 only.
+    build: gate
+    restart: unless-stopped
+    networks: [jail, egress]
+    healthcheck:
+      test: [CMD, python3, -c, "import socket; socket.create_connection(('127.0.0.1', 3128), 2)"]
+      interval: 10s
+      start_period: 10s
+      start_interval: 1s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+  web:               # The page. Holds no credentials; talks to the runner through files.
+    build: web
+    restart: unless-stopped
+    networks: [front]
+    ports: ["127.0.0.1:8790:8790"]
+    environment:
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost:8790,127.0.0.1:8790}
+    volumes: ["shared:/shared"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+networks:
+  jail:
+    internal: true
+    driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}   # no address on the host
+  egress: {}
+  front: {}
+volumes: {data: {}, home: {}, shared: {}}

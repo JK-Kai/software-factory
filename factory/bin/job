@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from factorylib import (ACTIVE, FACTORY, JOBS, MARK, PARKED, REPO, TERMINAL, Refused, all_jobs,  # noqa: E402
-                        changed_files, config, fields, first_line, forge, git, job_dir, lock, matches,
+                        changed_files, config, fields, first_line, forge, git, held, job_dir, lock, matches,
                         now, quote, read_marker, resolve, round_dir, run, run_gate, save)
 
 TRANSITIONS = {
@@ -104,7 +104,7 @@ def cmd_queue(args):
     cfg = config()
     jobs = all_jobs()
     taken = {j["issue"] for j in jobs if j["stage"] != "rejected"}
-    out = {"new": [], "held": [], "resume": [], "active": [], "needs_human": []}
+    out = {"new": [], "held": [], "resume": [], "active": [], "waiting": [], "needs_human": []}
     f = forge()
     for i in f.issues(label=cfg["labels"]["queue"]):
         if i["number"] in taken:
@@ -112,7 +112,9 @@ def cmd_queue(args):
         blockers = deps_open(i)
         (out["held"] if blockers else out["new"]).append(i["number"])
     for j in jobs:
-        if j["stage"] in ACTIVE:
+        if held(j):
+            out["waiting"].append(j["id"])
+        elif j["stage"] in ACTIVE:
             out["active"].append(j["id"])
         elif j["stage"] == "needs-human":
             out["needs_human"].append(j["id"])
@@ -132,7 +134,7 @@ def cmd_create(number):
     jobs = all_jobs()
     require(not any(j["issue"] == number and j["stage"] != "rejected" for j in jobs),
             "issue #%d already has a job" % number)
-    active = [j for j in jobs if j["stage"] in ACTIVE]
+    active = [j for j in jobs if j["stage"] in ACTIVE and not held(j)]
     require(len(active) < cfg["concurrency"],
             "%d of %d job slots in use (%s)" % (len(active), cfg["concurrency"], ", ".join(j["id"] for j in active)))
     issue = forge().issue(number)
@@ -239,6 +241,7 @@ def advance(job, to):
             require(not low, "scores below %d (%s): advance to needs-human or needs-info"
                     % (cfg["refine"]["min_score"], ", ".join(low)))
             require(job["agents"].get("reviewers"), "no reviewers routed; run factory/bin/route %s" % job["id"])
+            require(not held(job), "waiting for the usage limit to reset; leave it for a later run")
             make_worktree(job)
             start_round(job)
             comment(job["issue"], "Factory accepted this issue and is building it on `%s`. Scores: %s."

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Software factory</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f5f2,#161917);--card:light-dark(#fff,#1f2421);--ink:light-dark(#1c211e,#e6eae6);
+--dim:light-dark(#5b655f,#9ba69f);--line:light-dark(#d9ded9,#343c37);--go:light-dark(#1d6b4a,#6fcf9f);--on-go:light-dark(#fff,#10201a);
+--warn:light-dark(#8f4d00,#f0b35e);--bad:light-dark(#a8291f,#ff9388)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:46rem;margin:auto;padding:1rem 1rem 4rem}
+header{display:flex;gap:1rem;align-items:center;justify-content:space-between}
+h1{font-size:1.2rem;margin:.3rem 0}h2{font-size:1rem;margin:2rem 0 .6rem}h3{font-size:1rem;margin:0}
+p{margin:.35rem 0}.dim{color:var(--dim);font-size:.9rem}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.9rem;margin:.6rem 0;overflow-wrap:anywhere}
+textarea,select,input{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:.6rem;margin:.3rem 0}
+textarea{min-height:5rem;resize:vertical}
+button{font:inherit;min-height:44px;padding:.4rem 1rem;border-radius:8px;border:1px solid var(--line);background:none;color:inherit;cursor:pointer}
+button.go{background:var(--go);border-color:var(--go);color:var(--on-go);font-weight:600}
+button:disabled{opacity:.5}
+:focus-visible{outline:2px solid var(--go);outline-offset:2px}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.5rem}
+a{color:var(--go)}pre{white-space:pre-wrap;font:inherit;margin:.4rem 0}
+ol,ul{padding-left:1.3rem;margin:.4rem 0}li{margin:.5rem 0}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Software factory</h1><button id="pause" hidden></button></header>
+<p id="status" class="dim" role="status">Connecting…</p>
+<section class="card" id="ask" hidden>
+<label for="project">Project</label><select id="project"></select>
+<label for="text">What do you want built?</label><textarea id="text"></textarea>
+<div class="row"><button class="go" id="send">Plan it</button></div>
+</section>
+<div id="notice" aria-live="polite"></div>
+<div id="view"></div>
+<section><h2>Projects</h2><div id="projects"></div>
+<div class="card"><label for="repo">Add a GitHub repository</label><input id="repo" placeholder="owner/name" autocapitalize="none" autocorrect="off" spellcheck="false">
+<div class="row"><button id="add">Add project</button></div></div></section>
+</main>
+<script>
+const $ = id => document.getElementById(id), drafts = {};
+let last = "", state = null;
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  Object.assign(e, props || {});
+  e.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false && k !== ""));
+  return e;
+}
+const link = (url, text) => /^https:\/\/github\.com\//.test(url || "") ? h("a", {href: url, target: "_blank", rel: "noopener"}, text) : null;
+const when = t => new Date(t * 1000).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"});
+
+async function send(action, button) {
+  if (button) button.disabled = true;
+  try {
+    const r = await fetch("/api/action", {method: "POST", headers: {"Content-Type": "application/json", "X-Factory": "1"}, body: JSON.stringify(action)});
+    if (!r.ok) throw new Error();
+    $("notice").replaceChildren(h("p", {className: "dim"}, "Sent…"));
+    setTimeout(load, 2500);
+    return true;
+  } catch {
+    $("notice").replaceChildren(h("p", {className: "bad"}, "That didn't reach the server. Try again."));
+    return false;
+  } finally { if (button) button.disabled = false; }
+}
+function box(key, label) {
+  const t = h("textarea", {value: drafts[key] || "", oninput: () => drafts[key] = t.value});
+  t.setAttribute("aria-label", label); t.placeholder = label;
+  return t;
+}
+function act(label, action, opts = {}) {
+  const b = h("button", {className: opts.go ? "go" : "", onclick: async () => {
+    const text = opts.key ? (drafts[opts.key] || "").trim() : "";
+    if (opts.need && !text) return b.closest(".card").querySelector("textarea").focus();
+    if (opts.confirm && !confirm(opts.confirm)) return;
+    if (await send({...action, text}, b) && opts.key) { delete drafts[opts.key]; last = ""; }
+  }}, label);
+  return b;
+}
+function planCard(p, repo) {
+  const base = {project: repo, plan: p.id}, key = repo + p.id;
+  const drop = act("Discard", {...base, type: "plan_drop"}, {confirm: "Discard this plan?"});
+  const ask = h("details", {}, h("summary", {}, "Your request"), h("pre", {}, p.request));
+  if (p.state === "planning") return h("div", {className: "card"}, h("h3", {}, "Planning"), h("p", {className: "dim"}, repo), ask, h("div", {className: "row"}, drop));
+  if (p.state === "error") return h("div", {className: "card"}, h("h3", {}, "Planning failed"), h("p", {className: "bad"}, p.error), ask,
+    h("div", {className: "row"}, act("Try again", {...base, type: "plan_retry"}, {go: true}), drop));
+  if (p.state === "questions") return h("div", {className: "card"}, h("h3", {}, "Questions before planning"), h("p", {className: "dim"}, repo), h("pre", {}, p.notes), ask,
+    box(key, "Your answers"), h("div", {className: "row"}, act("Send answers", {...base, type: "plan_reply"}, {go: true, key, need: true}), drop));
+  const plan = p.plan || {items: []};
+  return h("div", {className: "card"}, h("h3", {}, plan.title), h("p", {className: "dim"}, repo), h("p", {}, plan.summary),
+    h("ol", {}, (plan.items || []).map(i => h("li", {}, h("strong", {}, i.title), i.story && h("p", {}, i.story), h("p", {className: "dim"}, i.body),
+      h("ul", {}, (i.acceptance || []).map(a => h("li", {}, a)))))), ask, box(key, "What should change?"),
+    h("div", {className: "row"}, act("Approve and build", {...base, type: "plan_approve", hash: p.hash}, {go: true}), act("Request changes", {...base, type: "plan_reply"}, {key, need: true}), drop));
+}
+function jobCard(j, repo) {
+  const base = {project: repo, job: j.id}, key = repo + j.id, a = j.agents || {};
+  const stop = act("Stop job", {...base, type: "reject"}, {confirm: "Stop this job for good?"});
+  const held = j.stage === "refine" && j.hold_until > Date.now() / 1000;
+  const issue = link("https://github.com/" + repo + "/issues/" + j.issue, "Issue #" + j.issue), pr = link(j.pr_url, "Pull request");
+  const card = h("div", {className: "card"}, h("h3", {}, j.title),
+    h("p", {className: "dim"}, [repo, held ? "waiting until " + when(j.hold_until) + " for your usage limit" : j.stage, j.risk && j.risk + " risk", a.builder && "coded by " + a.builder].filter(Boolean).join(" · ")),
+    h("p", {}, issue, pr && " · ", pr));
+  if (j.stage === "needs-info") card.append(h("p", {}, j.question || "See the issue."), box(key, "Your answer"), h("div", {className: "row"}, act("Answer", {...base, type: "answer"}, {go: true, key, need: true}), stop));
+  if (j.stage === "needs-human") card.append(h("p", {}, j.needs_human_reason || "Ready for you to review."), box(key, "Feedback for another round"),
+    h("div", {className: "row"}, act("Send feedback", {...base, type: "feedback"}, {go: true, key, need: true}), stop));
+  return card;
+}
+function render(s) {
+  const plans = s.projects.flatMap(p => p.plans.map(x => [x, p.repo])), jobs = s.projects.flatMap(p => p.jobs.map(x => [x, p.repo]));
+  const done = ["merged", "rejected"], you = ["needs-info", "needs-human"];
+  const group = (title, cards, empty) => cards.length || empty ? [h("h2", {}, title), ...(cards.length ? cards : [h("p", {className: "dim"}, empty)])] : [];
+  $("view").replaceChildren(
+    ...group("Needs you", [...plans.filter(([p]) => p.state !== "planning").map(x => planCard(...x)), ...jobs.filter(([j]) => you.includes(j.stage)).map(x => jobCard(...x))], "Nothing right now."),
+    ...group("In progress", [...plans.filter(([p]) => p.state === "planning").map(x => planCard(...x)), ...jobs.filter(([j]) => !you.includes(j.stage) && !done.includes(j.stage)).map(x => jobCard(...x))]),
+    ...group("Finished", jobs.filter(([j]) => done.includes(j.stage)).slice(-15).reverse().map(x => jobCard(...x))));
+  $("projects").replaceChildren(...s.projects.map(p => {
+    const busy = ["queued", "running"].includes(p.setup);
+    const text = busy ? "Setting up…" : p.setup === "error" ? p.error : p.ready ? (p.last ? "Last check " + when(p.last_at) + ": " + p.last : "Ready") : "Merge the setup pull request to start.";
+    return h("div", {className: "card"}, h("h3", {}, p.repo), h("p", {className: p.setup === "error" || p.last_ok === false ? "bad" : "dim"}, text), !p.ready && link(p.pr, "Setup pull request"),
+      !busy && p.setup === "error" && h("div", {className: "row"}, h("button", {onclick: e => send({type: "add_project", text: p.repo}, e.target)}, "Try again")));
+  }));
+  const ready = s.projects.filter(p => p.ready).map(p => p.repo), sel = $("project"), was = sel.value;
+  sel.replaceChildren(...ready.map(r => h("option", {}, r)));
+  if (ready.includes(was)) sel.value = was;
+  $("ask").hidden = !ready.length;
+  $("pause").hidden = false; $("pause").textContent = s.paused ? "Resume" : "Pause";
+  $("notice").replaceChildren(...s.notices.filter(n => s.at - n.at < 600).slice(0, 2).map(n => h("p", {className: n.ok ? "dim" : "bad"}, n.text)));
+}
+async function load() {
+  try {
+    const r = await fetch("/api/state");
+    if (!r.ok) throw new Error();
+    const s = state = await r.json();
+    const u = s.usage, stale = Date.now() / 1000 - s.at > 60;
+    const use = {save: "Near your usage limit: small jobs use cheaper models", hold: "Usage limit close: high-risk jobs wait until " + when(u.resets_at), out: "Usage limit reached until " + when(u.resets_at)}[u.level];
+    $("status").textContent = stale ? "The runner stopped reporting at " + when(s.at) + "." :
+      [s.paused ? "Paused" : null, s.doing.build ? "Working on " + s.doing.build : null, s.doing.plan, use].filter(Boolean).join(" · ") || "Idle, watching the queue";
+    $("status").className = stale ? "bad" : u.level === "ok" ? "dim" : "warn";
+    const key = JSON.stringify([s.projects, s.notices, s.paused]);
+    const typing = $("view").contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
+    if (key !== last && !typing) { last = key; render(s); }
+  } catch { $("status").textContent = "Can't reach the factory. Retrying…"; $("status").className = "bad"; }
+}
+$("send").onclick = async e => { const t = $("text"); if (!t.value.trim()) return t.focus(); if (await send({type: "request", project: $("project").value, text: t.value}, e.target)) t.value = ""; };
+$("add").onclick = async e => { const t = $("repo"); if (!t.value.trim()) return t.focus(); if (await send({type: "add_project", text: t.value.trim()}, e.target)) t.value = ""; };
+$("pause").onclick = e => send({type: "pause", on: !(state && state.paused)}, e.target);
+load(); setInterval(load, 5000);
+</script>
+</body>
+</html>

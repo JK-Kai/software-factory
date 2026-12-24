@@ -56,6 +56,15 @@
     "medium": {"code": "sonnet"},
     "high":   {"code": "opus"}
   },
+  "builder": {
+    "low":    {"3": "haiku",  "2": "sonnet"},
+    "medium": {"3": "sonnet", "2": "opus"},
+    "high":   {"3": "opus",   "2": "opus"}
+  },
+  "usage": {
+    "save_at": 0.75,
+    "hold_at": 0.9
+  },
   "surface_reviewers": {
     "security": {"security": "sonnet"},
     "ui":       {"ui": "sonnet"}
@@ -75,7 +84,8 @@
     "max_items": 6
   },
   "autorun": {
-    "command": ["claude", "-p", "/factory run"],
+    "command": ["claude", "-p", "/factory run", "--model", "claude-opus-5-6",
+                "--output-format", "stream-json", "--verbose"],
     "timeout_minutes": 240
   },
   "intake": {

@@ -2,7 +2,7 @@
 name: refiner
 description: Factory refine stage. Reads a queued issue and the code it touches, decides ACCEPT, NEEDS-INFO, REJECT or NEEDS-HUMAN, scores clarity, complexity and verifiability, and writes the spec the builder follows. Writes only refine.md.
 tools: Read, Grep, Glob, Bash, Write
-model: opus
+model: sonnet
 ---
 
 You refine one factory job so a coding agent can build it in one run with no help. Your prompt
@@ -49,6 +49,7 @@ NEEDS-HUMAN.
 
 - **risk**: `low` (local, easy to revert), `medium` (several files, shared code), `high` (data,
   security, money, anything hard to undo).
+- Risk and complexity also choose the builder's model, so score what you found, not what you hope.
 - **surfaces**: any of `ui`, `security`, or `none`. `ui` when people will see the change;
   `security` for auth, secrets, input handling, permissions, third-party code.
 
@@ -65,6 +66,10 @@ risk: low
 surfaces: ui
 reason: <one sentence: why this decision and the lowest score>
 question: <NEEDS-INFO only: the one question for the author>
+
+## User story
+
+<The issue's story. If a feature has none, write one: As a <who>, I want <what>, so that <why>.>
 
 ## Spec
 

@@ -24,11 +24,12 @@ unproven moves, so the agents can't skip a step.
 | Shared skills | `.claude/skills/` | `smallest-change`, `pr-writing`, `test-writing`, which agents read while they work |
 | State machine | `factory/bin/job` | The only writer of `factory/jobs/<id>/job.json`. It checks each move against the files the agents wrote and against git and GitHub |
 | Gate | `factory/bin/gate` | Runs the main checkout's `factory/checks.sh` in the job's worktree, and fails any branch that edits factory files |
-| Routing | `factory/bin/route` | Picks reviewers and their models from the refiner's risk and surfaces |
+| Routing | `factory/bin/route` | Picks the builder's model and the reviewers from the refiner's scores, and adapts to plan usage |
 | GitHub | `factory/bin/forge`, `forge_github.py` | All `gh` access. Agents open PRs only through `forge pr-open` |
 | Planning | `factory/bin/plan` | Turns a request into a parent issue plus dependent child issues, only after you approve the plan |
 | Intake | `factory/bin/intake-scan` | No model calls. A failing CI run on the base branch becomes one `[CI]` issue. Repeat scans don't duplicate it |
-| Scheduler | `factory/bin/autorun` | Run by launchd. Starts a headless `/factory run` only when something is ready |
+| Scheduler | `factory/bin/autorun` | Run by launchd or the homelab runner. Starts a headless `/factory run` only when something is ready |
+| Homelab | `homelab/` | Runs all of this on an always-on Linux server, with a web page: see [its README](homelab/README.md) |
 | Board | `factory/dashboard.html` | A live view of every job by stage |
 
 ## What each stage proves
@@ -42,6 +43,23 @@ unproven moves, so the agents can't skip a step.
 | review → confidence | every routed reviewer wrote `VERDICT: PASS` |
 | confidence → approve | `confidence.md` scores every check from 1 to 5. The move posts the scores to the PR and sets a `factory/merge-confidence` status |
 | approve → merged | done only by `job merge`, after the approver says APPROVE. Then: `approval` is `auto`; no `escalate_paths` are touched; the diff is under `max_changed_lines`; every confidence score is at least `min_score`; the branch syncs with base; the gate passes again; CI passes on that exact commit. Otherwise the job goes to needs-human with the reason |
+
+## Which model does what
+
+| Work | Model |
+|---|---|
+| Orchestrator | Opus 5.6 (`autorun.command`) |
+| User stories (`planner`), specs (`refiner`) | Sonnet |
+| Coding | Haiku, Sonnet or Opus by risk and complexity (`builder` in `factory/config.json`) |
+| Review | Sonnet, or Opus for high-risk code |
+| Final approval | Opus |
+
+Scripts choose the coding and review models, not the orchestrator, so the choice costs no tokens and
+is recorded in `job.json`. Claude Code reports how close the plan is to its limit during a run:
+
+- **Near it** (`usage.save_at`): low-risk jobs move one model down. Others are unchanged.
+- **Almost there** (`usage.hold_at`): high-risk jobs also wait for the reset. They never get a weaker model.
+- **Reached**: a run in progress waits and continues; no new run starts until the reset.
 
 ## People stay in charge
 

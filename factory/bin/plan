@@ -8,7 +8,8 @@
 
 plan.json:
   {"title": str, "summary": str,
-   "items": [{"key": "a", "title": str, "kind": "feature"|"bug", "body": str,
+   "items": [{"key": "a", "title": str, "kind": "feature"|"bug",
+              "story": "As a ..., I want ..., so that ...", "body": str,   (story: features only)
               "acceptance": [str, ...], "depends_on": ["earlier key", ...]}]}
 """
 from __future__ import annotations
@@ -20,6 +21,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from factorylib import PLANS, Refused, config, forge, lock, marker, now  # noqa: E402
+
+
+STORY = re.compile(r"as an? .+?,? i want .+?,? so that .+", re.I | re.S)
 
 
 def plan_dir(pid):
@@ -56,6 +60,9 @@ def load(d):
         for f in ("title", "body"):
             if not it.get(f):
                 errs.append("%s: missing %s" % (where, f))
+        story = it.get("story") or ""
+        if it.get("kind", "feature") == "feature" and not STORY.match(story):
+            errs.append("%s: story must read 'As a <who>, I want <what>, so that <why>'" % where)
         if not it.get("acceptance"):
             errs.append("%s: no acceptance criteria" % where)
         if it.get("kind", "feature") not in ("feature", "bug"):
@@ -93,6 +100,8 @@ def cmd_show(d):
     for i, it in enumerate(plan["items"], 1):
         deps = ", ".join(it.get("depends_on", [])) or "none"
         print("%d. [%s] %s (%s; depends on: %s)" % (i, it["key"], it["title"], it.get("kind", "feature"), deps))
+        if it.get("story"):
+            print("     " + it["story"])
         for a in it["acceptance"]:
             print("     - " + a)
     if (d / "created.json").exists():
@@ -115,7 +124,8 @@ def cmd_create(d):
         num = created.get(it["key"]) or f.find_issue_by_origin(o)
         if not num:
             deps = [str(created[k]) for k in it.get("depends_on", [])]
-            body = "%s\n\n## Acceptance criteria\n\n%s\n\nPart of #%s.%s\n\n%s\n%s\n%s" % (
+            story = "## User story\n\n%s\n\n" % it["story"].strip() if it.get("story") else ""
+            body = story + "%s\n\n## Acceptance criteria\n\n%s\n\nPart of #%s.%s\n\n%s\n%s\n%s" % (
                 it["body"].strip(), "\n".join("- [ ] " + a for a in it["acceptance"]), parent,
                 (" Waits for " + ", ".join("#" + x for x in deps) + ".") if deps else "",
                 marker("origin", o), marker("parent", parent),
