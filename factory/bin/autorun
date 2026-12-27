@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""The unattended factory run, for launchd or cron. Runs intake-scan, then starts one headless
+"""The unattended factory run, for launchd, cron or the homelab runner. Runs intake-scan, then starts one headless
 `/factory run` (autorun.command) only when something is ready, so an empty queue costs no tokens.
-Runs never overlap.
+Runs never overlap, and none starts while the plan's usage limit is spent. When the command prints
+stream-json, its rate-limit events are recorded for factory/bin/route.
+
+FACTORY_CLAUDE_ARGS adds arguments to the command, e.g. permission flags for a sandboxed runner.
 
   autorun            one pass
   autorun status     exit 0 and print the pid when a run is in progress, exit 1 otherwise
@@ -12,12 +15,16 @@ from __future__ import annotations
 import datetime as dt
 import fcntl
 import os
+import shlex
+import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from factorylib import BIN, JOBS, REPO, config  # noqa: E402
+from factorylib import BIN, JOBS, REPO, config, note_usage, usage_level  # noqa: E402
 
 LOCK = JOBS / "autorun" / "run.lock"
 
@@ -32,6 +39,39 @@ def status():
             return None
         except OSError:
             return f.read().strip() or "?"
+
+
+def run_logged(cmd, log, minutes):
+    """Run cmd, copying its output to log and noting usage as it goes. Returns its exit code."""
+    env = dict(os.environ, FACTORY_AUTORUN="1")
+    # Agents run in the background; without this, Claude Code stops them after 10 idle minutes.
+    env.setdefault("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "0")
+    with open(log, "w") as out:
+        p = subprocess.Popen(cmd, cwd=str(REPO), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, errors="replace", env=env, start_new_session=True)
+        expired = threading.Event()
+
+        def stop():
+            expired.set()
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+        timer = threading.Timer(minutes * 60, stop)
+        timer.start()
+        try:
+            for line in p.stdout:
+                out.write(line)
+                out.flush()
+                note_usage(line)
+            code = p.wait()
+        finally:
+            timer.cancel()
+        if expired.is_set():
+            out.write("\nTIMEOUT\n")
+            return 124
+        return code
 
 
 def one_pass():
@@ -56,16 +96,13 @@ def one_pass():
         if int(q.stdout.strip() or 0) == 0:
             print("nothing to do")
             return 0
+        level, resets = usage_level()
+        if level == "out":
+            print("usage limit reached; waiting %d minutes for it to reset" % ((resets - time.time()) / 60 + 1))
+            return 0
         log = LOCK.parent / (dt.datetime.now().strftime("%Y%m%d-%H%M%S") + ".log")
-        with open(log, "w") as out:
-            try:
-                p = subprocess.run(cfg["autorun"]["command"], cwd=str(REPO), stdout=out, stderr=subprocess.STDOUT,
-                                   timeout=cfg["autorun"]["timeout_minutes"] * 60,
-                                   env=dict(os.environ, FACTORY_AUTORUN="1"))
-                code = p.returncode
-            except subprocess.TimeoutExpired:
-                out.write("\nTIMEOUT\n")
-                code = 124
+        cmd = cfg["autorun"]["command"] + shlex.split(os.environ.get("FACTORY_CLAUDE_ARGS", ""))
+        code = run_logged(cmd, log, cfg["autorun"]["timeout_minutes"])
         print("run finished with %d; log: %s" % (code, log))
         return code
 

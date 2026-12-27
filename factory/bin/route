@@ -1,17 +1,30 @@
 #!/usr/bin/env python3
-"""Pick a job's reviewers and their models from refine.md's risk and surfaces, using
-`routing` and `surface_reviewers` in factory/config.json. Stores them in job.json.
+"""Pick the models for a job: its builder from refine.md's risk and complexity (`builder` in
+factory/config.json), its reviewers from risk and surfaces (`routing`, `surface_reviewers`).
+Stores them in job.json.
+
+Near the plan's usage limit, a low-risk job moves to a cheaper model and a high-risk job waits
+for the limit to reset, so risky work never gets a weaker model.
 
   route <job>
 """
 from __future__ import annotations
 
+import datetime as dt
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from factorylib import Refused, config, fields, job_dir, lock, resolve, save  # noqa: E402
+from factorylib import Refused, config, fields, job_dir, lock, resolve, save, usage_level  # noqa: E402
+
+# Used when a project's config.json predates `builder`. Keys: risk, then complexity (3 is simplest).
+BUILDER_DEFAULTS = {
+    "low": {"3": "haiku", "2": "sonnet"},
+    "medium": {"3": "sonnet", "2": "opus"},
+    "high": {"3": "opus", "2": "opus"},
+}
+CHEAPER = {"opus": "sonnet", "sonnet": "haiku", "haiku": "haiku"}
 
 
 def route(job, cfg):
@@ -23,7 +36,9 @@ def route(job, cfg):
     reviewers = dict(cfg["routing"][risk])
     for s in surfaces:
         reviewers.update(cfg["surface_reviewers"].get(s, {}))
-    return risk, surfaces, reviewers
+    # A complexity of 1 never builds (refine.min_score), so anything unlisted gets the strongest model.
+    builder = cfg.get("builder", BUILDER_DEFAULTS).get(risk, {}).get(f.get("complexity", "")[:1], "opus")
+    return risk, surfaces, builder, reviewers
 
 
 def main(argv):
@@ -35,14 +50,29 @@ def main(argv):
             job = resolve(argv[0])
             if job["stage"] != "refine":
                 raise Refused("route runs in refine; the job is in %s" % job["stage"])
-            risk, surfaces, reviewers = route(job, config())
-            job["risk"], job["surfaces"], job["agents"] = risk, surfaces, {"reviewers": reviewers}
+            risk, surfaces, builder, reviewers = route(job, config())
+            level, resets = usage_level()
+            job.pop("hold_until", None)
+            note = ""
+            if risk == "high" and level in ("hold", "out"):
+                job["hold_until"] = resets
+            elif risk == "low" and level != "ok":
+                builder = CHEAPER.get(builder, builder)
+                reviewers = {k: CHEAPER.get(v, v) for k, v in reviewers.items()}
+                note = " (cheaper models: near the usage limit)"
+            job["risk"], job["surfaces"] = risk, surfaces
+            job["agents"] = {"builder": builder, "reviewers": reviewers}
             save(job)
     except Refused as e:
         print("REFUSED: %s" % e, file=sys.stderr)
         return 2
-    print("%s: risk %s, surfaces %s → reviewers %s" % (job["id"], risk, ", ".join(surfaces) or "none",
-          ", ".join("%s (%s)" % kv for kv in reviewers.items())))
+    if job.get("hold_until"):
+        print("%s: HOLD until %s: high risk, and the usage limit is close"
+              % (job["id"], dt.datetime.fromtimestamp(resets, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")))
+        return 0
+    print("%s: risk %s, surfaces %s → builder %s, reviewers %s%s" % (
+        job["id"], risk, ", ".join(surfaces) or "none", builder,
+        ", ".join("%s (%s)" % kv for kv in reviewers.items()), note))
     return 0
 
 

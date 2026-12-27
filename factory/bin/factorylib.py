@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -122,6 +123,73 @@ def forge():
     return _forge
 
 
+# -- plan usage ----------------------------------------------------------------
+# Used when a project's config.json predates these keys.
+USAGE_DEFAULTS = {"save_at": 0.75, "hold_at": 0.9}
+
+
+def usage_file() -> Path:
+    """One plan serves every project, so a runner can point them all at one file."""
+    return Path(os.environ.get("FACTORY_USAGE_FILE") or JOBS / "usage.json")
+
+
+def note_usage(line: str) -> None:
+    """Record a `rate_limit_event` line from Claude Code's stream-json output; ignore other lines."""
+    if '"rate_limit_event"' not in line:
+        return
+    try:
+        event = json.loads(line)
+        info = event["rate_limit_info"]
+        if event["type"] != "rate_limit_event":
+            return
+    except (ValueError, KeyError, TypeError):
+        return
+    path = usage_file()
+    try:
+        windows = json.loads(path.read_text())
+    except (OSError, ValueError):
+        windows = {}
+    windows[info.get("rateLimitType") or "plan"] = {
+        "status": info.get("status"), "utilization": info.get("utilization"),
+        "resets_at": info.get("resetsAt"), "seen_at": now()}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(windows, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def usage_level():
+    """(level, resets_at) for the tightest limit window that hasn't reset yet.
+    ok: plenty left. save: getting close. hold: nearly gone. out: Claude is refusing requests."""
+    cfg = dict(USAGE_DEFAULTS, **config().get("usage", {}))
+    try:
+        windows = json.loads(usage_file().read_text())
+    except (OSError, ValueError):
+        return "ok", None
+    order = ("ok", "save", "hold", "out")
+    worst = ("ok", None)
+    for w in windows.values():
+        resets, used = w.get("resets_at"), w.get("utilization")
+        if not resets or resets <= time.time():
+            continue
+        if w.get("status") == "rejected":
+            level = "out"
+        elif used is not None and used >= cfg["hold_at"]:
+            level = "hold"
+        elif w.get("status") == "allowed_warning" or (used is not None and used >= cfg["save_at"]):
+            level = "save"
+        else:
+            level = "ok"
+        if (order.index(level), resets) > (order.index(worst[0]), worst[1] or 0):
+            worst = (level, resets)
+    return worst
+
+
+def held(job: dict) -> bool:
+    """Waiting for the plan's usage limit to reset."""
+    return job["stage"] == "refine" and (job.get("hold_until") or 0) > time.time()
+
+
 # -- jobs ---------------------------------------------------------------------
 ACTIVE = ("refine", "build", "gate", "review", "confidence", "approve")
 PARKED = ("needs-info", "needs-human")
@@ -160,7 +228,8 @@ def save(job: dict) -> None:
     tmp = d / "job.json.tmp"
     tmp.write_text(json.dumps(job, indent=2) + "\n")
     tmp.replace(d / "job.json")
-    index = [{k: j.get(k) for k in ("id", "issue", "title", "stage", "round", "pr_url", "updated_at", "scores", "confidence")}
+    index = [{k: j.get(k) for k in ("id", "issue", "title", "stage", "round", "pr_url", "updated_at", "scores", "confidence",
+                                     "risk", "agents", "hold_until", "needs_human_reason")}
              for j in all_jobs()]
     (JOBS / "index.json").write_text(json.dumps(index, indent=2) + "\n")
 

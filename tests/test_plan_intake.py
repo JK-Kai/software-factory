@@ -2,12 +2,13 @@ import json
 
 from sandbox import SandboxCase
 
+STORY = "As a night reader, I want a dark theme, so that the page doesn't glare."
 PLAN = {
     "title": "Dark mode",
     "summary": "Let people switch to a dark theme.",
     "items": [
-        {"key": "a", "title": "Add colour tokens", "body": "Tokens.", "acceptance": ["tokens exist"]},
-        {"key": "b", "title": "Add the toggle", "body": "Toggle.", "acceptance": ["toggle works"], "depends_on": ["a"]},
+        {"key": "a", "title": "Add colour tokens", "story": STORY, "body": "Tokens.", "acceptance": ["tokens exist"]},
+        {"key": "b", "title": "Add the toggle", "story": STORY, "body": "Toggle.", "acceptance": ["toggle works"], "depends_on": ["a"]},
     ],
 }
 
@@ -26,6 +27,13 @@ class Plan(SandboxCase):
         bad = dict(PLAN, items=[dict(PLAN["items"][1])])
         pid = self.new_plan(bad)
         self.assertIn("not an earlier item", self.sb.refused("plan", "show", pid))
+
+    def test_features_need_a_user_story(self):
+        no_story = {k: v for k, v in PLAN["items"][0].items() if k != "story"}
+        self.assertIn("As a <who>", self.sb.refused("plan", "show", self.new_plan(dict(PLAN, items=[no_story]))))
+        self.sb.ok("plan", "show", self.new_plan(dict(PLAN, items=[dict(no_story, kind="bug")])))
+        self.sb.ok("plan", "create", self.new_plan(PLAN))
+        self.assertIn("## User story\n\nAs a night reader", self.sb.gh.issues()[1]["body"])
 
     def test_create_is_idempotent_and_parent_closes_with_children(self):
         pid = self.new_plan(PLAN)
